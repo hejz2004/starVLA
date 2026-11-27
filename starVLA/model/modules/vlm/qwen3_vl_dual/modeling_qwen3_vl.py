@@ -161,6 +161,9 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         self.head_dim = hidden_size // self.num_heads
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = float(ds_config.get("attention_dropout", 0.0))
+        self.fusion_mode = ds_config.get("fusion_mode", "gated")
+        if self.fusion_mode not in ("gated", "add"):
+            raise ValueError(f"Unsupported dual-stream fusion_mode: {self.fusion_mode!r}")
         # Route through transformers' kernel registry (same entry point as
         # Qwen3VLVisionAttention / the text decoder) instead of calling torch
         # SDPA directly, so any backend override applies here too.
@@ -195,16 +198,17 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         self.v3 = nn.Linear(hidden_size, hidden_size, bias=True)
         self.o3 = nn.Linear(hidden_size, hidden_size, bias=True)
 
-        # dynamic gate
-        self.gate_norm_p = nn.LayerNorm(hidden_size, eps=1e-6)
-        self.gate_norm_c = nn.LayerNorm(hidden_size, eps=1e-6)
-        gate_hidden_size = int(ds_config["gate_hidden_size"])
-        self.gate_mlp = Qwen3VLDualStreamGateMLP(hidden_size, gate_hidden_size)
-        self.gate_mlp.gate_output_weight_std = float(ds_config.get("gate_output_weight_std", 1e-3))
-        g0 = float(ds_config.get("gate_init_value", 0.01))
-        if not 0.0 < g0 < 1.0:
-            raise ValueError(f"gate_init_value must be in (0, 1), got {g0}")
-        self.gate_mlp.gate_init_bias = math.log(g0 / (1.0 - g0))
+        # Direct add has no gate parameters or unused trainable gate branch.
+        if self.fusion_mode == "gated":
+            self.gate_norm_p = nn.LayerNorm(hidden_size, eps=1e-6)
+            self.gate_norm_c = nn.LayerNorm(hidden_size, eps=1e-6)
+            gate_hidden_size = int(ds_config["gate_hidden_size"])
+            self.gate_mlp = Qwen3VLDualStreamGateMLP(hidden_size, gate_hidden_size)
+            self.gate_mlp.gate_output_weight_std = float(ds_config.get("gate_output_weight_std", 1e-3))
+            g0 = float(ds_config.get("gate_init_value", 0.01))
+            if not 0.0 < g0 < 1.0:
+                raise ValueError(f"gate_init_value must be in (0, 1), got {g0}")
+            self.gate_mlp.gate_init_bias = math.log(g0 / (1.0 - g0))
 
         # diagnostic switch (spec §12.1): force gamma=0 to restore the
         # original model. Not used in normal training.
@@ -266,6 +270,9 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         x = self.norm_p3(private)
         y = self.norm_s3(shared)
         cross = self.o3(self._sdpa(self.q3(x), self.k3(y), self.v3(y)))  # [T, D]
+        if self.fusion_mode == "add":
+            delta = torch.zeros_like(cross) if self.force_zero_gate else cross
+            return shared, private + delta
         gate_input = torch.cat([self.gate_norm_p(private), self.gate_norm_c(cross)], dim=-1)
         gamma = torch.sigmoid(self.gate_mlp(gate_input))  # [T, 1]
         if self.force_zero_gate:
@@ -886,9 +893,11 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         # Persist effective hyperparameters in exported Hugging Face configs.
         dual_stream_config["interaction_indexes"] = interaction_indexes
         dual_stream_config["num_shared_tokens"] = num_shared_tokens
+        dual_stream_config.setdefault("fusion_mode", "gated")
         config.dual_stream = dual_stream_config
 
         self.dual_stream_config = {
+            "fusion_mode": dual_stream_config["fusion_mode"],
             "num_heads": num_heads,
             "intermediate_size": int(dual_stream_config.get("intermediate_size", config.intermediate_size)),
             "gate_hidden_size": int(dual_stream_config.get("gate_hidden_size", 256)),

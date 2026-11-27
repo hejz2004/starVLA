@@ -92,7 +92,8 @@ def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, to
 def build_param_lr_groups(model, cfg):
     """
     build multiple param groups based on cfg.trainer.learning_rate.
-    support specifying different learning rates for different modules, the rest use base.
+    Most-specific module/parameter paths override their ancestors. Each trainable
+    parameter is assigned exactly once; unspecified parameters use base.
 
     Args:
         vla: nn.Module model object
@@ -124,24 +125,24 @@ def build_param_lr_groups(model, cfg):
             print(f"⚠️ freeze module path does not exist: {freeze_path}")
             continue
 
-    for module_name, lr in lr_cfg.items():
-        if module_name == "base":
-            continue
+    rules = [(name, lr) for name, lr in lr_cfg.items() if name != "base"]
+    rules.sort(key=lambda item: len(item[0].split(".")), reverse=True)
+    for module_name, lr in rules:
         # try to find the module under vla by module_name (support nested paths)
         module = model
         try:
             for attr in module_name.split("."):
                 module = getattr(module, attr)
-            # filter out frozen parameters
-            params = [p for p in module.parameters() if id(p) not in frozen_params]
+            candidates = [module] if isinstance(module, torch.nn.Parameter) else module.parameters()
+            params = [p for p in candidates if p.requires_grad and id(p) not in frozen_params and id(p) not in used_params]
             if params:  # only add param group if there are trainable parameters
                 param_groups.append({"params": params, "lr": lr, "name": module_name})
                 used_params.update(id(p) for p in params)
-        except AttributeError:
-            ReferenceError(f"⚠️ module path `{module_name}` not found in vla")
+        except AttributeError as error:
+            raise ValueError(f"Learning-rate module/parameter path `{module_name}` not found") from error
 
     # assign base learning rate to the remaining unused parameters (exclude frozen ones)
-    other_params = [p for p in model.parameters() if id(p) not in used_params and id(p) not in frozen_params]
+    other_params = [p for p in model.parameters() if p.requires_grad and id(p) not in used_params and id(p) not in frozen_params]
     if other_params:
         param_groups.append({"params": other_params, "lr": base_lr, "name": "base"})
 

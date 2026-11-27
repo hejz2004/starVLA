@@ -172,6 +172,8 @@ class _QWen3DualStream_VL_Interface(nn.Module):
             if is_missing("shared_init"):
                 vision_model.shared_init.normal_(0.0, vision_model.config.initializer_range)
             for idx, stage in vision_model.interaction_stages.items():
+                if not hasattr(stage, "gate_mlp"):
+                    continue
                 fc2 = stage.gate_mlp.fc2
                 if is_missing(f"interaction_stages.{idx}.gate_mlp.fc2.bias"):
                     fc2.bias.fill_(stage.gate_mlp.gate_init_bias)
