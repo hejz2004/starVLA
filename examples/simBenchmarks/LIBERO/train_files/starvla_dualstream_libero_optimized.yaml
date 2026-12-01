@@ -15,6 +15,7 @@ framework:
     cross_view_attention: null
     dual_stream:
       enabled: true
+      fusion_mode: cross_attention_ffn
       interaction_indexes:
       - 5
       - 11
@@ -23,9 +24,6 @@ framework:
       num_shared_tokens: 32
       num_heads: 16
       intermediate_size: 4096
-      gate_hidden_size: 256
-      gate_init_value: 0.01
-      gate_output_weight_std: 0.001
       attention_dropout: 0.0
     skip_unused_lm_head: true
     batch_vision_attention: true
@@ -93,6 +91,8 @@ trainer:
   learning_rate:
     base: 3.0e-05
     qwen_vl_interface: 1.0e-05
+    qwen_vl_interface.model.model.visual.interaction_stages: 0.0001
+    qwen_vl_interface.model.model.visual.shared_init: 0.0001
     action_model: 0.0001
   lr_scheduler_type: cosine_with_min_lr
   scheduler_specific_kwargs:
@@ -123,10 +123,10 @@ experiment:
   comparison: Future LIBERO recipe:4GPU BS64 global256;15000 optimizer updates
   base_model_revision: 89644892e4d85e24eaac8bacfd4f463576704203
   phase: formal
-  variant: dualstream-bottleneck32
+  variant: dualstream-bottleneck32-cross-attention-ffn
   world_size: 4
   sample_budget: 3840000
   reference_global_batch: 256
   architecture: dualstream
-  description: DualStream backbone fusion; batched SDPA vision; skip action-path LM
+  description: DualStream patch cross-attention and FFN residuals; batched SDPA vision; skip action-path LM
     head; worker preprocessing and CUDA prefetch; gradient checkpointing enabled.

@@ -54,12 +54,16 @@ class _QWen3DualStream_VL_Interface(nn.Module):
 
             dual_stream:
               enabled: true
+              fusion_mode: cross_attention_ffn
               num_shared_tokens: 32
               interaction_indexes: [5, 11, 17, 23]
               num_heads: 16
-              gate_hidden_size: 256
-              gate_init_value: 0.01
-              gate_output_weight_std: 0.001
+              intermediate_size: 4096
+
+        ``cross_attention_ffn`` updates P with cross-attention to the updated
+        shared tokens, then a patch FFN; both sublayers have pre-norm and a
+        residual connection. Omitting ``fusion_mode`` preserves legacy
+        ``gated`` behavior. ``add`` remains available without a patch FFN.
 
         `interaction_indexes` default to
         sorted(set(deepstack_visual_indexes) | {depth-1}) when omitted/null.

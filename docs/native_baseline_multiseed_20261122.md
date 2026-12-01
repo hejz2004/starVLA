@@ -1,5 +1,47 @@
 # 原生 QwenPI 两个新训练 seed：交接记录
 
+## 最新：同 seed 学习率对照（2026-11-23）
+
+**用户最新收缩范围：本轮只保留训练 seed788606。seed248658 的训练任务已核验为 Terminated，
+其最终评测从活动计划移除，提交入口以 CANCELLED.json 阻止再次提交。**
+活动 `run-plan.json`、`submissions.json` 与监督器均只包含788606；取消前的两组计划
+归档在 `policy-changes/keep-seed788606-20261123T062955Z`。本轮不计算跨训练seed标准差。
+
+用户要求保留训练 seed788606/248658，将 `trainer.learning_rate.base` 恢复为旧
+seed42 baseline 的 `2.5e-5`，重新从官方 VLM 初始化进行原生 LIBERO 后训练。
+动作头 seed 仍为788607/248659；这不是恢复上一轮最终权重继续训练。
+
+| 训练 seed | 动作头 seed | 新任务 ID | 资源组 |
+| --- | --- | --- | --- |
+| 788606 | 788607 | tj-dc1tn8bhq4us73ega790 | pro6000-posttrain |
+| 248658（已取消） | 248659 | tj-dc1tna3hq4us73ega79g | pro6000-posttrain |
+
+权威计划与监督目录：
+`/hdfs/share-data-1/users/hjz/Workspace/artifacts/native-baseline-lr25-two-seeds-20261123T061946Z`。
+最新指针为 `artifacts/latest-native-baseline-lr25.txt`。提交后首次核验两组均为
+Creating / Pending；实时进度以该目录的 `STATUS.json` 为准，不代表已完成启动验证。
+
+- 每组冻结训练源码与各自上一轮源码逐文件 hash 一致。实际 YAML 差异严格限定为
+  `run_id`、`run_root_dir` 和 `trainer.learning_rate.base: 3e-5 -> 2.5e-5`。
+- VLM/action 峰值仍为 `1e-5/1e-4`，min_lr=1e-6，最终下限恢复为 `4e-7/4e-6`。
+  4GPU × batch64、global256、15000更新、warmup750、worker预处理、CUDA预取、
+  NCCL_P2P_LEVEL=SYS 均保持。未修改数据采样器默认seed42的既有行为。
+- 启动器额外检查动作头初始化摘要与对应旧seed完全一致，并记录各rank的实际LR曲线；
+  不改变模型、优化器、数据或梯度计算。基础Torch/Transformers版本也进行断言。
+- 训练期间每2000步保存并滚动保留最近一份恢复点；取消对中间权重的额外hardlink固定。
+  成功完成、有限性检查通过后清理恢复state，只留最终15000权重及日志/配置。
+- 每组仅自动提交最终checkpoint的LIBERO-Plus10030评测，旧协议、评测seed7。
+  评测源码逐文件匹配上一轮对应seed7评测；权重使用符号链接指向唯一最终文件。
+- `supervisor.py` 已后台启动，监控训练并在完成标记、正常退出、最终权重保留记录均
+  就绪后提交评测。最新计划只监控788606；不得为本轮追加248658、中间checkpoint或其他评测seed。
+- 验证包括平台四份训练/评测配置dry-run、实际Transformers4.57.6调度下限计算、
+  未完成训练/中间checkpoint/其他评测seed的提交阻断检查。
+
+上一轮 `base=3e-5` 的两组最终旧协议seed7结果为74.3968% / 74.1476%。
+其state和中间checkpoint已按用户要求清理，最终权重和结果保留；清理清单为
+`artifacts/native-final-only-cleanup-20261123/manifest.json`。
+下文“任务与配置”及首轮训练相关记录描述的是上一轮，不是本次新提交。
+
 用户明确要求新增两个随机训练 seed，完整训练原生 baseline 并评测 LIBERO-Plus
 成功率；不是给同一个 checkpoint 换评测 seed，也不是训练速度 benchmark。
 原 seed42 的代码、训练和评测记录不覆盖。本轮分支为 `experiment/dualstream-bottleneck`，

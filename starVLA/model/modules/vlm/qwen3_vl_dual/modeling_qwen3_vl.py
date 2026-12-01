@@ -149,6 +149,10 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
     ``private`` is [B, T, D] and ``shared`` is [B, M, D]. The same
     learnable shared_init seeds each scene, but the scene activations stay
     independent. Rank-2 inputs are accepted for a single scene.
+
+    ``cross_attention_ffn`` uses a pre-norm cross-attention Transformer
+    block to update patches from the updated shared tokens. ``gated``
+    (the legacy default) and ``add`` retain their checkpoint schemas.
     """
 
     def __init__(self, vision_config: Qwen3VLVisionConfig, ds_config: dict) -> None:
@@ -162,7 +166,7 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         self.scaling = self.head_dim**-0.5
         self.attention_dropout = float(ds_config.get("attention_dropout", 0.0))
         self.fusion_mode = ds_config.get("fusion_mode", "gated")
-        if self.fusion_mode not in ("gated", "add"):
+        if self.fusion_mode not in ("gated", "add", "cross_attention_ffn"):
             raise ValueError(f"Unsupported dual-stream fusion_mode: {self.fusion_mode!r}")
         # Route through transformers' kernel registry (same entry point as
         # Qwen3VLVisionAttention / the text decoder) instead of calling torch
@@ -190,7 +194,7 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         self.ffn_fc2 = nn.Linear(intermediate_size, hidden_size, bias=True)
         self.ffn_act = nn.GELU(approximate="tanh")
 
-        # (3) updated S -> per-patch fused feature
+        # (3) P queries updated S; o3 projects back into the patch width.
         self.norm_p3 = nn.LayerNorm(hidden_size, eps=1e-6)
         self.norm_s3 = nn.LayerNorm(hidden_size, eps=1e-6)
         self.q3 = nn.Linear(hidden_size, hidden_size, bias=True)
@@ -198,7 +202,18 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         self.v3 = nn.Linear(hidden_size, hidden_size, bias=True)
         self.o3 = nn.Linear(hidden_size, hidden_size, bias=True)
 
-        # Direct add has no gate parameters or unused trainable gate branch.
+        if self.fusion_mode == "cross_attention_ffn":
+            self.norm_p3_ffn = nn.LayerNorm(hidden_size, eps=1e-6)
+            self.patch_ffn_fc1 = nn.Linear(hidden_size, intermediate_size, bias=True)
+            self.patch_ffn_fc2 = nn.Linear(intermediate_size, hidden_size, bias=True)
+            self.patch_ffn_act = nn.GELU(approximate="tanh")
+            # Initialize only the two patch-residual output projections near
+            # zero. Mark the child Linear modules so HF's missing-weight init
+            # applies this rule without resetting weights loaded from a ckpt.
+            self.o3._dual_stream_output_init_std = 1e-4
+            self.patch_ffn_fc2._dual_stream_output_init_std = 1e-4
+
+        # Only legacy gated fusion instantiates trainable gate parameters.
         if self.fusion_mode == "gated":
             self.gate_norm_p = nn.LayerNorm(hidden_size, eps=1e-6)
             self.gate_norm_c = nn.LayerNorm(hidden_size, eps=1e-6)
@@ -210,8 +225,8 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
                 raise ValueError(f"gate_init_value must be in (0, 1), got {g0}")
             self.gate_mlp.gate_init_bias = math.log(g0 / (1.0 - g0))
 
-        # diagnostic switch (spec §12.1): force gamma=0 to restore the
-        # original model. Not used in normal training.
+        # Legacy diagnostic name: bypass the entire patch update, including
+        # the new FFN, to restore the original model. Not for normal training.
         self.force_zero_gate = False
 
     def _sdpa(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
@@ -266,10 +281,18 @@ class Qwen3VLDualStreamInteractionStage(nn.Module):
         shared = shared + self.o2(self._sdpa(self.q2(z), self.k2(z), self.v2(z)))
         shared = shared + self.ffn_fc2(self.ffn_act(self.ffn_fc1(self.norm_ffn(shared))))
 
-        # (3) F = P + gamma * C with C from the updated S
+        # (3) Cross-attention reads updated shared tokens with patch queries.
         x = self.norm_p3(private)
         y = self.norm_s3(shared)
         cross = self.o3(self._sdpa(self.q3(x), self.k3(y), self.v3(y)))  # [T, D]
+        if self.fusion_mode == "cross_attention_ffn":
+            if self.force_zero_gate:
+                return shared, private
+            private = private + cross
+            private = private + self.patch_ffn_fc2(
+                self.patch_ffn_act(self.patch_ffn_fc1(self.norm_p3_ffn(private)))
+            )
+            return shared, private
         if self.fusion_mode == "add":
             delta = torch.zeros_like(cross) if self.force_zero_gate else cross
             return shared, private + delta
@@ -816,6 +839,11 @@ class Qwen3VLPreTrainedModel(PreTrainedModel):
                 module.fc2.bias.fill_(module.gate_init_bias)
             return
         super()._init_weights(module)
+        output_std = getattr(module, "_dual_stream_output_init_std", None)
+        if isinstance(module, nn.Linear) and output_std is not None:
+            nn.init.normal_(module.weight, mean=0.0, std=output_std)
+            if module.bias is not None:
+                nn.init.zeros_(module.bias)
 
 
 class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
@@ -893,6 +921,7 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         # Persist effective hyperparameters in exported Hugging Face configs.
         dual_stream_config["interaction_indexes"] = interaction_indexes
         dual_stream_config["num_shared_tokens"] = num_shared_tokens
+        # Historical configs omit this field; keep their architecture intact.
         dual_stream_config.setdefault("fusion_mode", "gated")
         config.dual_stream = dual_stream_config
 
@@ -917,8 +946,11 @@ class Qwen3VLVisionModel(Qwen3VLPreTrainedModel):
         )
 
     def set_force_zero_gate(self, value: bool) -> None:
-        """Diagnostic switch (spec §12.1): force gamma=0 in every stage to
-        restore the original model output. Not for normal training."""
+        """Bypass all patch updates (attention and FFN) in every stage.
+
+        Retains the legacy diagnostic name and restores original model output.
+        Not for normal training.
+        """
         if self.interaction_stages is not None:
             for stage in self.interaction_stages.values():
                 stage.force_zero_gate = bool(value)
