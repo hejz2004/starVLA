@@ -154,6 +154,14 @@ def setup_optimizer_and_scheduler(model, cfg) -> Tuple[torch.optim.Optimizer, to
         for group in optimizer.param_groups:
             logger.info(f"LR Group {group['name']}: lr={group['lr']}, num_params={len(group['params'])}")
 
+    if cfg.trainer.lr_scheduler_type == "cosine_per_group":
+        from starVLA.training.trainer_utils.group_cosine import cosine_per_group
+        scheduler = cosine_per_group(optimizer, int(cfg.trainer.num_warmup_steps),
+                                     int(cfg.trainer.max_train_steps),
+                                     float(cfg.trainer.scheduler_specific_kwargs.min_lr),
+                                     start_step=int(cfg.trainer.get("lr_schedule_start_step", 0)))
+        return optimizer, scheduler
+
     # Strip keys unknown to transformers' get_scheduler before passing kwargs.
     sched_kwargs = {k: v for k, v in cfg.trainer.scheduler_specific_kwargs.items()}
     lr_scheduler = get_scheduler(
@@ -452,6 +460,19 @@ class VLATrainer(TrainerUtils):
         logger.info(f"Strict resume: loading full training state from {self._strict_ckpt_dir}")
         self.accelerator.load_state(self._strict_ckpt_dir)
 
+        schedule_start = int(self.config.trainer.get("lr_schedule_start_step", 0))
+        if schedule_start:
+            if self.config.trainer.lr_scheduler_type != "cosine_per_group":
+                raise ValueError("lr_schedule_start_step requires cosine_per_group")
+            from starVLA.training.trainer_utils.group_cosine import align_resumed_cosine
+            lrs = align_resumed_cosine(
+                self.lr_scheduler, self.optimizer, self.completed_steps, schedule_start
+            )
+            logger.info(
+                f"Resumed cosine origin={schedule_start}, absolute_step={self.completed_steps}, "
+                f"local_step={self.completed_steps - schedule_start}, applied_lrs={lrs}"
+            )
+
         batches_consumed = int(getattr(self, "batches_consumed", 0))
         dataloader_len = max(len(self.vla_train_dataloader), 1)
         self._skip_batches = 0 if self.umi_stage_data is not None else batches_consumed % dataloader_len
@@ -525,8 +546,27 @@ class VLATrainer(TrainerUtils):
 
         A checkpoint at step N spans ``steps_N/`` (full accelerator state) and
         ``steps_N_pytorch_model.pt`` / ``steps_N_model.safetensors`` (flat
-        weights); both artifacts are removed together. 0 keeps everything.
+        weights); both artifacts are removed together. 0 keeps all flat weights.
+        Independent keep_last_full_states can retain fewer full-state directories.
         """
+        # Independent retention for resume states. Flat evaluation weights
+        # are untouched. This runs only after all ranks finish a successful save.
+        keep_states = int(getattr(self.config.trainer, "keep_last_full_states", 0) or 0)
+        if keep_states > 0:
+            state_steps = []
+            for name in os.listdir(self.checkpoint_dir):
+                match = re.fullmatch(r"steps_(\d+)", name)
+                path = os.path.join(self.checkpoint_dir, name)
+                if match and os.path.isdir(path) and not os.path.islink(path):
+                    state_steps.append(int(match.group(1)))
+            old_states = sorted(state_steps)[:-keep_states]
+            for step in old_states:
+                shutil.rmtree(os.path.join(self.checkpoint_dir, f"steps_{step}"))
+            if old_states:
+                self.accelerator.print(
+                    f"Pruned full states {old_states}; retained all flat model weights "
+                    f"(keep_last_full_states={keep_states})"
+                )
         keep_k = int(getattr(self.config.trainer, "keep_last_checkpoints", 0) or 0)
         if keep_k <= 0:
             return
@@ -621,10 +661,18 @@ class VLATrainer(TrainerUtils):
         set_epoch = getattr(self.vla_train_dataloader, "set_epoch", None)
         if callable(set_epoch):
             set_epoch(self.vla_epoch_count)
-        self.vla_iter = self._prefetch_iterator(iter(self.vla_train_dataloader))
         skip = getattr(self, "_skip_batches", 0)
-        for _ in range(skip):
-            next(self.vla_iter)
+        if skip and self.config.datasets.vla_data.dataset_py == "robocasa_native":
+            from starVLA.dataloader.robocasa_native import resume_robocasa_loader
+            # Skip sampler indices, not decoded video batches, on strict resume.
+            resume_loader = resume_robocasa_loader(
+                self.vla_train_dataloader, skip, self.vla_epoch_count
+            )
+            self.vla_iter = self._prefetch_iterator(iter(resume_loader))
+        else:
+            self.vla_iter = self._prefetch_iterator(iter(self.vla_train_dataloader))
+            for _ in range(skip):
+                next(self.vla_iter)
         self._skip_batches = 0
         if skip:
             logger.info(f"Data iterator fast-forwarded past {skip} batches (strict resume)")
@@ -700,7 +748,9 @@ class VLATrainer(TrainerUtils):
             if self.accelerator.sync_gradients:
                 self._log_metrics(step_metrics)
 
-            if self.accelerator.sync_gradients and self.completed_steps % self.config.trainer.save_interval == 0 and self.completed_steps > 0:
+            save_offset = int(self.config.trainer.get("save_step_offset", 0))
+            if (self.accelerator.sync_gradients and self.completed_steps > save_offset
+                    and (self.completed_steps - save_offset) % self.config.trainer.save_interval == 0):
                 self._save_checkpoint()
 
             if self.completed_steps >= self.config.trainer.max_train_steps:

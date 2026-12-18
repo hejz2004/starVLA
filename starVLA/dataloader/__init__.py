@@ -34,7 +34,10 @@ def save_dataset_statistics(dataset_statistics, run_dir):
 
 def build_dataloader(cfg, dataset_py="lerobot_datasets_oxe"): # TODO now here only is get dataset, we need mv dataloader to here
 
-    if dataset_py == "robotwin_hdf5":
+    if dataset_py == "robocasa_native":
+        from starVLA.dataloader.robocasa_native import make_robocasa_dataloader
+        return make_robocasa_dataloader(cfg)
+    elif dataset_py == "robotwin_hdf5":
         from starVLA.dataloader.robotwin_hdf5 import make_robotwin_dataloader
         return make_robotwin_dataloader(cfg)
     elif dataset_py == "lerobot_datasets":

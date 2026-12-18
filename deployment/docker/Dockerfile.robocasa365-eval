@@ -1,0 +1,24 @@
+# Local eval image: verified Python 3.11 runtime + RoboCasa365/robosuite sources.
+# Build context: playground/Artifacts/robocasa365_local_runtime_20261204
+# Assets remain on NAS and are mounted read-only at /opt/robocasa/robocasa/models/assets.
+ARG BASE_IMAGE=starvla-pai-check:libero-add-smoke-20261122
+FROM ${BASE_IMAGE}
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libosmesa6 libegl1 libgl1 libglib2.0-0 libxkbcommon0 && rm -rf /var/lib/apt/lists/*
+COPY sim-env /opt/rc365-sim
+COPY robocasa-source /opt/robocasa
+COPY robosuite-source /opt/robosuite
+RUN /opt/rc365-sim/bin/python -m pip install --no-cache-dir --target /opt/rc365-extra tyro==0.9.35 websockets==15.0.1 msgpack==1.1.1 typing_extensions==4.16.0
+ENV PATH=/opt/rc365-sim/bin:$PATH \
+    PYTHONPATH=/opt/rc365-extra:/opt/robocasa:/opt/robosuite:/workspace/starVLA \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MUJOCO_GL=egl \
+    PYOPENGL_PLATFORM=egl \
+    LIBGL_ALWAYS_SOFTWARE=1 \
+    EGL_PLATFORM=surfaceless \
+    LP_NUM_THREADS=4 \
+    OMP_NUM_THREADS=2 \
+    NUMBA_CACHE_DIR=/tmp/rc365-numba \
+    MPLCONFIGDIR=/tmp/rc365-mpl \
+    XDG_CACHE_HOME=/tmp/rc365-cache
+WORKDIR /workspace/starVLA
+CMD ["/opt/rc365-sim/bin/python", "-m", "examples.simBenchmarks.Robocasa_365.eval_files.simulation_env", "--help"]

@@ -360,7 +360,8 @@ class Qwen_PI(baseframework):
         # Step 4: Action Expert Forward and Loss
         with torch.autocast("cuda", dtype=torch.float32):
             pred_actions = self.action_model.predict_action(
-                vl_embs_list, state, encoder_attention_mask=backbone_attention_mask
+                vl_embs_list, state, encoder_attention_mask=backbone_attention_mask,
+                inference_seeds=kwargs.get("inference_seeds"),
             )  # (B, chunk_len, action_dim)
 
         normalized_actions = pred_actions.detach().float().cpu().numpy()

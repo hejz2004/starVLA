@@ -1,0 +1,20 @@
+--- a/robocasa/models/objects/objects.py
++++ b/robocasa/models/objects/objects.py
+@@ -241,11 +241,16 @@
+         tree = ET.parse(xml_path)
+         root = tree.getroot()
+ 
++        # Resolve assets exactly as robosuite MujocoXML.resolve_asset_dependency
++        # does, before moving the short-lived XML to a writable private directory.
++        for node in root.findall("./asset/*[@file]"):
++            node.set("file", os.path.join(os.path.abspath(folder), node.get("file")))
++
+         # write modified xml (and make sure to postprocess any paths just in case)
+         xml_str = ET.tostring(root, encoding="utf8").decode("utf8")
+         xml_str = self.postprocess_model_xml(xml_str)
+         time_str = str(time.time()).replace(".", "_")
+-        new_xml_path = os.path.join(folder, "{}_{}.xml".format(time_str, os.getpid()))
++        new_xml_path = os.path.join(__import__("tempfile").gettempdir(), "robocasa_{}_{}.xml".format(time_str, os.getpid()))
+         f = open(new_xml_path, "w")
+         f.write(xml_str)
+         f.close()

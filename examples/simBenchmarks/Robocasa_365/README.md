@@ -1,3 +1,5 @@
+> 2026-12-04: 当前 native-v1 三视角 / raw16 state 测评入口已更新。使用方式、逐任务 horizon、验证范围见 [native eval 说明](../../../docs/robocasa365_native_eval_20261204.md)。下文旧单任务示例与旧接口限制不再描述当前入口。
+
 # RoboCasa365 (PandaOmron)
 
 This directory contains StarVLA training and evaluation recipes for the

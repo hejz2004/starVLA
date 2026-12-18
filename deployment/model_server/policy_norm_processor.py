@@ -268,6 +268,18 @@ class PolicyNormProcessor:
 
         # UMI indexed checkpoints carry their complete fixed transform.
         selected = norm_stats.get(unnorm_key, {})
+        if selected.get("action_contract", {}).get("name") in ("robocasa365-native-v1", "robocasa365-native-minmax-v2"):
+            self._robocasa_native = selected
+            self._action_representation = "native_controller_commands"
+            self._gripper_width_threshold = None
+            self._action_keys = ["action.end_effector_position", "action.end_effector_rotation",
+                                 "action.gripper_close", "action.base_motion", "action.control_mode"]
+            self._action_key_dims = dict(zip(self._action_keys, [3, 3, 1, 4, 1]))
+            state_dim = selected["action_contract"].get("state_dim", 16)
+            self._state_keys = ["state.raw16"] if state_dim else []
+            self._state_key_dims = {"state.raw16": state_dim} if state_dim else {}
+            self._transform = None
+            return
         if selected.get("meta", {}).get("dataset_type") == "robotwin_hdf5":
             from starVLA.dataloader.robotwin_hdf5 import RobotwinNormalizer, contract
             if any(selected['meta'].get(k) != v for k, v in contract().items()):
@@ -394,6 +406,9 @@ class PolicyNormProcessor:
     # ------------------------------------------------------------------
     @property
     def action_contract(self):
+        if hasattr(self, "_robocasa_native"):
+            return dict(self._robocasa_native["action_contract"],
+                        state_normalization=self._robocasa_native["proprio"])
         if hasattr(self, '_robotwin_normalizer'):
             return dict(self._robotwin_meta, state_normalization=self._robotwin_normalizer.statistics['state'])
         if hasattr(self, "_goal_binary_normalizer"):
@@ -455,6 +470,11 @@ class PolicyNormProcessor:
         assert normalized_actions.ndim == 2, (
             f"Expected (T, D); got shape {normalized_actions.shape}"
         )
+        if hasattr(self, "_robocasa_native"):
+            from starVLA.dataloader.robocasa_native import decode_action
+            if normalized_actions.shape[-1] != 12:
+                raise ValueError("RoboCasa native action must be 12D")
+            return decode_action(normalized_actions, self._robocasa_native["action"])
         if hasattr(self, "_goal_binary_normalizer"):
             return self._goal_binary_normalizer.denormalize_action(normalized_actions)
         if hasattr(self, '_robotwin_normalizer'):

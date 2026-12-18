@@ -1,44 +1,38 @@
 #!/usr/bin/env bash
-# RoboCasa365 walk-through evaluation — start the policy server in one terminal
-# (starVLA env) and the simulation client in another (robocasa365 env).
+# Run server in the model environment, client/plan in the RoboCasa365 environment.
 set -euo pipefail
-
-CKPT=${CKPT:-./playground/Checkpoints/robocasa365_qwenoft_OpenDrawer_100step/checkpoints/steps_100_pytorch_model.pt}
-ENV_NAME=${ENV_NAME:-robocasa/OpenDrawer}
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+cd "$REPO_ROOT"
 PORT=${PORT:-5678}
-N_EPISODES=${N_EPISODES:-5}
+SEED=${SEED:-7}
+N_EPISODES=${N_EPISODES:-50}
 N_ENVS=${N_ENVS:-1}
-MAX_STEPS=${MAX_STEPS:-500}
-N_ACT=${N_ACT:-8}
-
-case "${1:-}" in
+N_ACT=${N_ACT:-}
+PYTHON_BIN=${PYTHON_BIN:-python}
+mode=${1:-}
+if [[ $# -gt 0 ]]; then shift; fi
+case "$mode" in
   server)
-    # Run inside the `starVLA` env
-    exec python deployment/model_server/server_policy.py \
-      --ckpt_path "${CKPT}" \
-      --port "${PORT}" \
-      --use_bf16
+    : "${CKPT:?Set CKPT to the exact trained checkpoint}"
+    exec "$PYTHON_BIN" -m deployment.model_server.server_policy       --ckpt_path "$CKPT" --port "$PORT" --seed "$SEED" --use_bf16 "$@"
     ;;
-  client)
-    # Run inside the `robocasa365` env
-    exec python -m examples.Robocasa_365.eval_files.simulation_env \
-      --args.pretrained-path "${CKPT}" \
-      --args.env-name "${ENV_NAME}" \
-      --args.port "${PORT}" \
-      --args.n-episodes "${N_EPISODES}" \
-      --args.n-envs "${N_ENVS}" \
-      --args.max-episode-steps "${MAX_STEPS}" \
-      --args.n-action-steps "${N_ACT}"
+  client|plan)
+    opts=(--args.port "$PORT" --args.seed "$SEED"
+          --args.n-episodes "$N_EPISODES" --args.n-envs "$N_ENVS"
+          --args.output-dir "${OUTPUT_DIR:-results/robocasa365_target50}")
+    [[ -z "$N_ACT" ]] || opts+=(--args.n-action-steps "$N_ACT")
+    [[ -z "${CKPT:-}" ]] || opts+=(--args.pretrained-path "$CKPT")
+    [[ -z "${ENV_NAME:-}" ]] || opts+=(--args.env-name "$ENV_NAME")
+    [[ -z "${MAX_STEPS:-}" ]] || opts+=(--args.max-episode-steps "$MAX_STEPS")
+    [[ "$mode" != plan ]] || opts+=(--args.plan-only)
+    exec "$PYTHON_BIN" -m examples.simBenchmarks.Robocasa_365.eval_files.simulation_env "${opts[@]}" "$@"
     ;;
   *)
-    cat <<USAGE
-Usage:
-  # terminal 1 (conda env starVLA):
-  bash examples/simBenchmarks/Robocasa_365/eval_files/run_eval.sh server
-  # terminal 2 (conda env robocasa365):
-  bash examples/simBenchmarks/Robocasa_365/eval_files/run_eval.sh client
-
-Override defaults with env vars: CKPT, ENV_NAME, PORT, N_EPISODES, N_ENVS, MAX_STEPS, N_ACT.
-USAGE
+    echo "Usage: CKPT=/path/to/checkpoint bash $0 server"
+    echo "       CKPT=/path/to/checkpoint OUTPUT_DIR=/new/results bash $0 client"
+    echo "       OUTPUT_DIR=/plan bash $0 plan"
+    echo "Default: target50, 50 episodes/task, official task horizons, execution length from checkpoint metadata (legacy 8, aligned 16)."
+    echo "ENV_NAME selects one task; MAX_STEPS explicitly overrides the official horizon."
+    exit 2
     ;;
 esac

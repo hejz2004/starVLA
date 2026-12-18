@@ -380,15 +380,26 @@ class LayerwiseFlowmatchingActionHead(nn.Module):
         vl_embs_list: list,
         state: torch.Tensor = None,
         encoder_attention_mask=None,
+        inference_seeds=None,
     ) -> torch.Tensor:
-        # Set initial actions as the sampled noise.
+        # Optional per-example RNG makes evaluation independent of worker ordering.
         batch_size = vl_embs_list[0].shape[0]
         device = vl_embs_list[0].device
-        actions = torch.randn(
-            size=(batch_size, self.action_horizon, self.action_dim),
-            dtype=vl_embs_list[0].dtype,
-            device=device,
-        )
+        if inference_seeds is None:
+            actions = torch.randn(
+                size=(batch_size, self.action_horizon, self.action_dim),
+                dtype=vl_embs_list[0].dtype, device=device,
+            )
+        else:
+            if len(inference_seeds) != batch_size:
+                raise ValueError("Expected one inference seed per example")
+            actions = torch.stack([
+                torch.randn(
+                    (self.action_horizon, self.action_dim),
+                    dtype=vl_embs_list[0].dtype, device=device,
+                    generator=torch.Generator(device=device).manual_seed(int(seed)),
+                ) for seed in inference_seeds
+            ])
 
         num_steps = self.num_inference_timesteps
         dt = 1.0 / num_steps

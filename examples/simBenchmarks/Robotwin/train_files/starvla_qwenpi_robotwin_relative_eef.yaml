@@ -51,7 +51,9 @@ trainer:
   max_train_steps: 93750
   num_warmup_steps: 4688
   save_interval: 5000
-  keep_last_checkpoints: 3
+  keep_last_checkpoints: 0  # Keep every evaluation weight file.
+  keep_last_full_states: 1
+  save_final_full_state: true
   eval_interval: 10000000
   learning_rate:
     base: 3.0e-05
