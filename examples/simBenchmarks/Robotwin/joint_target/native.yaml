@@ -1,0 +1,152 @@
+run_id: robotwin_native_all50_joint_h50_8gpu_150k
+run_root_dir: ${oc.env:ROBOTWIN_RUN_ROOT}/outputs
+seed: 42
+wandb_project: qwenpi-vla
+swanlab_project: qwenpi-robotwin
+swanlab_required: true
+is_debug: false
+version_id: '0.21'
+framework:
+  name: QwenPI
+  qwenvl:
+    base_vlm: ${oc.env:QWEN3_VL_PATH}
+    load_weights: true
+    attn_implementation: sdpa
+    vl_hidden_dim: 2048
+    cross_view_attention: null
+    gradient_checkpointing: false
+  action_model:
+    action_dim: 14
+    state_dim: 16
+    use_state: false
+    action_horizon: 50
+    repeated_diffusion_steps: 1
+    decoder_input_norm: layer_norm
+    diffusion_model_cfg:
+      cross_condition_norm: layer_norm
+datasets:
+  vla_data:
+    dataset_py: robotwin_h50_padded
+    data_mix: robotwin_all50_clean50
+    data_root_dir: ${oc.env:ROBOTWIN_DATA_ROOT}
+    assets_path: ${oc.env:ROBOTWIN_RUN_ROOT}/assets/index.json
+    action_pose_repr: abs_joint_target
+    include_state: false
+    image_size:
+    - 224
+    - 224
+    per_device_batch_size: 16
+    num_workers: 4
+    max_open_files: 8
+    prefetch_factor: 2
+    paired_path: ${oc.env:ROBOTWIN_RUN_ROOT}/assets/paired.json
+    image_resize: cv2.INTER_AREA
+    action_normalization: joint_min_max_gripper_binary_v1
+    terminal_padding: repeat_last_absolute_action
+trainer:
+  pretrained_checkpoint: null
+  is_resume: false
+  save_full_state: true
+  max_train_steps: 150000
+  num_warmup_steps: 7500
+  save_interval: 15000
+  keep_last_checkpoints: 0
+  eval_interval: 10000000
+  learning_rate:
+    base: 3.0e-05
+    qwen_vl_interface: 1.0e-05
+    action_model: 0.0001
+  lr_scheduler_type: cosine_with_min_lr
+  scheduler_specific_kwargs:
+    min_lr: 1.0e-06
+  freeze_modules: ''
+  loss_scale:
+    vla: 1.0
+  max_grad_norm: 1.0
+  gradient_clipping: 1.0
+  weight_decay: 0.0
+  logging_frequency: 10
+  gradient_accumulation_steps: 1
+  gradient_checkpointing: false
+  optimizer:
+    name: AdamW
+    betas:
+    - 0.9
+    - 0.95
+    eps: 1.0e-08
+    weight_decay: 1.0e-08
+  keep_latest_state_only: true
+  save_final_full_state: true
+  write_metrics_jsonl: true
+experiment:
+  phase: formal
+  action_head_seed: 42
+  world_size: 8
+  global_batch: 128
+  architecture: native
+  save_steps:
+  - 15000
+  - 30000
+  - 45000
+  - 60000
+  - 75000
+  - 90000
+  - 105000
+  - 120000
+  - 135000
+  - 150000
+  tasks:
+  - adjust_bottle
+  - beat_block_hammer
+  - blocks_ranking_rgb
+  - blocks_ranking_size
+  - click_alarmclock
+  - click_bell
+  - dump_bin_bigbin
+  - grab_roller
+  - handover_block
+  - handover_mic
+  - hanging_mug
+  - lift_pot
+  - move_can_pot
+  - move_pillbottle_pad
+  - move_playingcard_away
+  - move_stapler_pad
+  - open_laptop
+  - open_microwave
+  - pick_diverse_bottles
+  - pick_dual_bottles
+  - place_a2b_left
+  - place_a2b_right
+  - place_bread_basket
+  - place_bread_skillet
+  - place_burger_fries
+  - place_can_basket
+  - place_cans_plasticbox
+  - place_container_plate
+  - place_dual_shoes
+  - place_empty_cup
+  - place_fan
+  - place_mouse_pad
+  - place_object_basket
+  - place_object_scale
+  - place_object_stand
+  - place_phone_stand
+  - place_shoe
+  - press_stapler
+  - put_bottles_dustbin
+  - put_object_cabinet
+  - rotate_qrcode
+  - scan_object
+  - shake_bottle
+  - shake_bottle_horizontally
+  - stack_blocks_three
+  - stack_blocks_two
+  - stack_bowls_three
+  - stack_bowls_two
+  - stamp_seal
+  - turn_switch
+  fresh_training: true
+  initialization: original Qwen3-VL-2B and fresh action head
+  action_contract: robotwin_absjoint_minmax_binary_h50_v1
+  nccl_p2p_level: SYS
